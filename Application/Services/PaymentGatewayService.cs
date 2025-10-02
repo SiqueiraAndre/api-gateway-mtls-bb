@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 using ApiGatewayBB.Domain.Entities;
 using ApiGatewayBB.Domain.Interfaces;
 using ApiGatewayBB.Infrastructure.Http;
@@ -34,17 +36,27 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
         using var client = _httpClientFactory.CreateClient(HttpClientNames.BbPay);
         
         var payload = CreatePaymentPayload(request);
-        var uri = new Uri("pagamentos/guia/cartao", UriKind.Relative);
+        
+        // Construir URL com gw-app-key como query parameter
+        var uri = CreateUriWithAppKey(client, "pagamentos/guia/cartao");
 
         using var httpRequest = CreateHttpRequest(HttpMethod.Post, uri, payload);
         
-        LogRequest(client, httpRequest);
+        // Gerar ID único para rastrear essa requisição
+        var requestId = Guid.NewGuid().ToString("N")[..8];
+        httpRequest.Headers.Add("X-Request-ID", requestId);
+
+        var stopwatch = Stopwatch.StartNew();
+        
+        await LogDetailedRequestAsync(client, httpRequest, payload, requestId);
 
         try
         {
             using var response = await client.SendAsync(httpRequest, cancellationToken);
             
-            await LogResponseAsync(response, cancellationToken);
+            stopwatch.Stop();
+            await LogDetailedResponseAsync(response, requestId, stopwatch.ElapsedMilliseconds, cancellationToken);
+            
             response.EnsureSuccessStatusCode();
 
             var content = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -53,23 +65,31 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
             if (result == null)
                 throw new InvalidOperationException("Resposta inválida do serviço de pagamentos");
 
-            _logger.LogInformation("Link de pagamento criado com sucesso. Código: {CodigoSolicitacao}", result.CodigoSolicitacao);
+            _logger.LogInformation("? [REQ:{RequestId}] Link de pagamento criado com sucesso. Código: {CodigoSolicitacao} | Tempo: {ElapsedMs}ms", 
+                requestId, result.CodigoSolicitacao, stopwatch.ElapsedMilliseconds);
+            
             return result;
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "Erro HTTP ao criar link de pagamento: {Message}", ex.Message);
-            LogInnerException(ex);
+            stopwatch.Stop();
+            _logger.LogError(ex, "? [REQ:{RequestId}] Erro HTTP ao criar link de pagamento: {Message} | Tempo: {ElapsedMs}ms", 
+                requestId, ex.Message, stopwatch.ElapsedMilliseconds);
+            LogInnerException(ex, requestId);
             throw;
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
-            _logger.LogError(ex, "Timeout ao criar link de pagamento");
+            stopwatch.Stop();
+            _logger.LogError(ex, "?? [REQ:{RequestId}] Timeout ao criar link de pagamento | Tempo: {ElapsedMs}ms", 
+                requestId, stopwatch.ElapsedMilliseconds);
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Erro inesperado ao criar link de pagamento");
+            stopwatch.Stop();
+            _logger.LogError(ex, "?? [REQ:{RequestId}] Erro inesperado ao criar link de pagamento | Tempo: {ElapsedMs}ms", 
+                requestId, stopwatch.ElapsedMilliseconds);
             throw;
         }
     }
@@ -84,17 +104,25 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
         
         var url = Microsoft.AspNetCore.WebUtilities.QueryHelpers
             .AddQueryString("pagamentos", "codigoSolicitacao", codigoSolicitacao);
-        var uri = new Uri(url, UriKind.Relative);
+        
+        // Adicionar gw-app-key também para a consulta
+        var uri = CreateUriWithAppKey(client, url);
 
         using var httpRequest = CreateHttpRequest(HttpMethod.Get, uri);
         
-        LogRequest(client, httpRequest);
+        // Gerar ID único para rastrear essa requisição
+        var requestId = Guid.NewGuid().ToString("N")[..8];
+        httpRequest.Headers.Add("X-Request-ID", requestId);
+        
+        var stopwatch = Stopwatch.StartNew();
+        await LogDetailedRequestAsync(client, httpRequest, null, requestId);
 
         try
         {
             using var response = await client.SendAsync(httpRequest, cancellationToken);
             
-            await LogResponseAsync(response, cancellationToken);
+            stopwatch.Stop();
+            await LogDetailedResponseAsync(response, requestId, stopwatch.ElapsedMilliseconds, cancellationToken);
             response.EnsureSuccessStatusCode();
             
             var result = await response.Content.ReadFromJsonAsync<PaymentInfo>(JsonOptions, cancellationToken);
@@ -102,27 +130,50 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
             if (result == null)
                 throw new InvalidOperationException("Resposta inválida do serviço de consulta");
 
-            _logger.LogInformation("Consulta de pagamento realizada com sucesso. Código: {CodigoSolicitacao}, Situação: {Situacao}", 
-                result.CodigoSolicitacao, result.Situacao);
+            _logger.LogInformation("? [REQ:{RequestId}] Consulta de pagamento realizada com sucesso. Código: {CodigoSolicitacao}, Situação: {Situacao} | Tempo: {ElapsedMs}ms", 
+                requestId, result.CodigoSolicitacao, result.Situacao, stopwatch.ElapsedMilliseconds);
             
             return result;
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "Erro HTTP ao consultar pagamento {CodigoSolicitacao}: {Message}", codigoSolicitacao, ex.Message);
-            LogInnerException(ex);
+            stopwatch.Stop();
+            _logger.LogError(ex, "? [REQ:{RequestId}] Erro HTTP ao consultar pagamento {CodigoSolicitacao}: {Message} | Tempo: {ElapsedMs}ms", 
+                requestId, codigoSolicitacao, ex.Message, stopwatch.ElapsedMilliseconds);
+            LogInnerException(ex, requestId);
             throw;
         }
         catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
         {
-            _logger.LogError(ex, "Timeout ao consultar pagamento {CodigoSolicitacao}", codigoSolicitacao);
+            stopwatch.Stop();
+            _logger.LogError(ex, "?? [REQ:{RequestId}] Timeout ao consultar pagamento {CodigoSolicitacao} | Tempo: {ElapsedMs}ms", 
+                requestId, codigoSolicitacao, stopwatch.ElapsedMilliseconds);
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Erro inesperado ao consultar pagamento {CodigoSolicitacao}", codigoSolicitacao);
+            stopwatch.Stop();
+            _logger.LogError(ex, "?? [REQ:{RequestId}] Erro inesperado ao consultar pagamento {CodigoSolicitacao} | Tempo: {ElapsedMs}ms", 
+                requestId, codigoSolicitacao, stopwatch.ElapsedMilliseconds);
             throw;
         }
+    }
+
+    private Uri CreateUriWithAppKey(HttpClient client, string relativePath)
+    {
+        // Obter configurações do cliente
+        var appKey = client.DefaultRequestHeaders.GetValues("X-App-Key").FirstOrDefault();
+        
+        if (!string.IsNullOrWhiteSpace(appKey))
+        {
+            // Adicionar gw-app-key como query parameter
+            var urlWithAppKey = Microsoft.AspNetCore.WebUtilities.QueryHelpers
+                .AddQueryString(relativePath, "gw-app-key", appKey);
+            
+            return new Uri(urlWithAppKey, UriKind.Relative);
+        }
+        
+        return new Uri(relativePath, UriKind.Relative);
     }
 
     private static object CreatePaymentPayload(PaymentRequest request)
@@ -156,7 +207,7 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
         return request;
     }
 
-    private void LogRequest(HttpClient client, HttpRequestMessage request)
+    private async Task LogDetailedRequestAsync(HttpClient client, HttpRequestMessage request, object payload, string requestId)
     {
         try
         {
@@ -164,39 +215,129 @@ public sealed class PaymentGatewayService : IPaymentGatewayService
                 ? new Uri(client.BaseAddress, request.RequestUri).ToString()
                 : request.RequestUri?.ToString();
 
-            _logger.LogInformation("Enviando requisição: {Method} {Url}", request.Method, fullUrl);
+            _logger.LogInformation("?? [REQ:{RequestId}] === REQUISIÇÃO INICIADA ===", requestId);
+            _logger.LogInformation("?? [REQ:{RequestId}] URL: {Method} {Url}", requestId, request.Method, fullUrl);
+            
+            // Log dos Headers (sem dados sensíveis)
+            if (request.Headers.Any())
+            {
+                var sanitizedHeaders = request.Headers
+                    .Where(h => !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                    .Select(h => $"{h.Key}: {string.Join(", ", h.Value)}")
+                    .ToList();
+                
+                if (sanitizedHeaders.Any())
+                {
+                    _logger.LogDebug("?? [REQ:{RequestId}] Request Headers: {@Headers}", requestId, sanitizedHeaders);
+                }
+            }
+
+            // Log do Content Headers
+            if (request.Content?.Headers.Any() == true)
+            {
+                var contentHeaders = request.Content.Headers
+                    .Select(h => $"{h.Key}: {string.Join(", ", h.Value)}")
+                    .ToList();
+                
+                _logger.LogDebug("?? [REQ:{RequestId}] Content Headers: {@ContentHeaders}", requestId, contentHeaders);
+            }
+
+            // Log do Payload (mascarando dados sensíveis)
+            if (payload != null)
+            {
+                var payloadJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions 
+                { 
+                    WriteIndented = true,
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                });
+                
+                // Mascarar CPF/CNPJ para privacidade
+                var sanitizedPayload = payloadJson.Replace(
+                    Regex.Match(payloadJson, @"""cpfCnpj""\s*:\s*""(\d+)""").Groups[1].Value,
+                    "***" + Regex.Match(payloadJson, @"""cpfCnpj""\s*:\s*""(\d+)""").Groups[1].Value[^3..]
+                );
+                
+                _logger.LogInformation("?? [REQ:{RequestId}] Payload:\n{Payload}", requestId, sanitizedPayload);
+            }
+
+            _logger.LogInformation("? [REQ:{RequestId}] Enviando requisição para BB Pay API...", requestId);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Erro ao fazer log da requisição");
+            _logger.LogDebug(ex, "?? [REQ:{RequestId}] Erro ao fazer log detalhado da requisição", requestId);
         }
     }
 
-    private async Task LogResponseAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private async Task LogDetailedResponseAsync(HttpResponseMessage response, string requestId, long elapsedMs, CancellationToken cancellationToken)
     {
         try
         {
-            var contentLength = response.Content.Headers.ContentLength ?? 0;
-            _logger.LogInformation("Resposta recebida - Status: {StatusCode}, Tamanho: {ContentLength} bytes", 
-                (int)response.StatusCode, contentLength);
+            _logger.LogInformation("?? [REQ:{RequestId}] === RESPOSTA RECEBIDA === (?? {ElapsedMs}ms)", requestId, elapsedMs);
+            _logger.LogInformation("?? [REQ:{RequestId}] Status: {StatusCode} ({StatusCodeName})", 
+                requestId, (int)response.StatusCode, response.StatusCode);
 
-            if (!response.IsSuccessStatusCode)
+            // Log dos Response Headers (sem dados sensíveis)
+            if (response.Headers.Any())
             {
-                var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogWarning("Conteúdo da resposta de erro: {ErrorContent}", errorContent);
+                var responseHeaders = response.Headers
+                    .Select(h => $"{h.Key}: {string.Join(", ", h.Value)}")
+                    .ToList();
+                
+                _logger.LogDebug("?? [REQ:{RequestId}] Response Headers: {@Headers}", requestId, responseHeaders);
             }
+
+            // Informações de rede e performance
+            _logger.LogInformation("?? [REQ:{RequestId}] Versão HTTP: {Version} | Tamanho: {ContentLength} bytes", 
+                requestId, response.Version, response.Content.Headers.ContentLength ?? 0);
+
+            // Log do conteúdo da resposta
+            var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);
+            
+            if (response.IsSuccessStatusCode)
+            {
+                // Para sucesso, apenas log estruturado sem dados sensíveis
+                _logger.LogInformation("? [REQ:{RequestId}] Resposta de sucesso recebida", requestId);
+                
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    // Log completo apenas em modo Debug
+                    _logger.LogDebug("?? [REQ:{RequestId}] Response Body:\n{ResponseBody}", requestId, responseContent);
+                }
+            }
+            else
+            {
+                // Para erro, sempre logar o conteúdo
+                _logger.LogWarning("? [REQ:{RequestId}] Resposta de erro:\n{ErrorContent}", requestId, responseContent);
+            }
+
+            // Métricas de performance
+            LogPerformanceMetrics(requestId, elapsedMs, response.StatusCode);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Erro ao fazer log da resposta");
+            _logger.LogDebug(ex, "?? [REQ:{RequestId}] Erro ao fazer log detalhado da resposta", requestId);
         }
     }
 
-    private void LogInnerException(Exception ex)
+    private void LogPerformanceMetrics(string requestId, long elapsedMs, HttpStatusCode statusCode)
+    {
+        var performanceLevel = elapsedMs switch
+        {
+            < 1000 => "?? RÁPIDO",
+            < 3000 => "?? NORMAL", 
+            < 5000 => "?? LENTO",
+            _ => "?? MUITO LENTO"
+        };
+
+        _logger.LogInformation("?? [REQ:{RequestId}] Performance: {PerformanceLevel} | Tempo: {ElapsedMs}ms | Status: {StatusCode}", 
+            requestId, performanceLevel, elapsedMs, statusCode);
+    }
+
+    private void LogInnerException(Exception ex, string requestId)
     {
         if (ex.InnerException != null)
         {
-            _logger.LogError(ex.InnerException, "Exceção interna: {Message}", ex.InnerException.Message);
+            _logger.LogError(ex.InnerException, "?? [REQ:{RequestId}] Exceção interna: {Message}", requestId, ex.InnerException.Message);
         }
     }
 }

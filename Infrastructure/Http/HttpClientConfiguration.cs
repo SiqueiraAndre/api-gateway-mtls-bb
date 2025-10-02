@@ -10,17 +10,22 @@ public static class HttpClientConfiguration
         this IServiceCollection services, 
         IConfiguration configuration)
     {
+        // Registrar o DetailedLoggingHandler
+        services.AddTransient<DetailedLoggingHandler>();
+
         // HttpClient para autenticação (token) - sem certificado de cliente
         services.AddHttpClient(HttpClientNames.BbAuth, client =>
         {
             ConfigureCommonHttpClient(client, configuration);
-        });
+        })
+        .AddHttpMessageHandler<DetailedLoggingHandler>();
 
         // HttpClient para chamadas BB Pay (mTLS)
         services.AddHttpClient(HttpClientNames.BbPay, client =>
         {
             ConfigureBbPayClient(client, configuration);
         })
+        .AddHttpMessageHandler<DetailedLoggingHandler>()  // Adicionar logging detalhado
         .AddHttpMessageHandler<BbAuthHandler>()
         .ConfigurePrimaryHttpMessageHandler(serviceProvider =>
         {
@@ -51,6 +56,16 @@ public static class HttpClientConfiguration
         {
             client.DefaultRequestHeaders.Authorization = 
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+        }
+
+        // Adicionar gw-app-key como query parameter automaticamente
+        var appKey = configuration["Bb:AppKey"];
+        var appKeyQueryName = configuration["Bb:AppKeyQueryName"];
+        
+        if (!string.IsNullOrWhiteSpace(appKey) && !string.IsNullOrWhiteSpace(appKeyQueryName))
+        {
+            // O gw-app-key será adicionado na URL específica do endpoint
+            client.DefaultRequestHeaders.Add("X-App-Key", appKey);
         }
     }
 
