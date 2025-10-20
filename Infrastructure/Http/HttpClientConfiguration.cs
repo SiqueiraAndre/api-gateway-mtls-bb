@@ -78,6 +78,10 @@ public static class HttpClientConfiguration
 
         var handler = new HttpClientHandler
         {
+            //UseProxy = true,
+            //Proxy = new WebProxy("http://proxy:3128"),
+            //UseDefaultCredentials = true,
+
             ClientCertificateOptions = ClientCertificateOption.Manual,
             CheckCertificateRevocationList = config.GetValue("CheckCrl", false),
             SslProtocols = SslProtocols.Tls12,
